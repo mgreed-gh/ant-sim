@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ant Colony Simulation (Standalone)</title>
+<style>
+  :root{
+    --bg:#0e0f13; --panel:#171922; --ink:#e7eaf3; --muted:#8e96ad; --accent:#6ad1ff; --ok:#76df9e; --warn:#ffcc66; --danger:#ff8c8c;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Ubuntu,'Helvetica Neue',Arial,sans-serif}
+  .wrap{display:grid;grid-template-columns:340px 1fr;gap:16px;height:100%;padding:16px;box-sizing:border-box}
+  .panel{background:var(--panel);border:1px solid #222638;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.35);overflow:auto}
+  .panel h1{font-size:18px;margin:14px 14px 8px;font-weight:700}
+  .panel .sub{color:var(--muted);font-size:12px;margin:0 14px 12px}
+  .controls{padding:8px 14px 14px;display:grid;gap:14px}
+  .row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center}
+  .row label{font-size:13px;color:var(--muted)}
+  .row output{font-variant-numeric:tabular-nums;background:#0f1116;padding:2px 8px;border-radius:8px;min-width:48px;text-align:right}
+  input[type="range"]{width:100%}
+  .btns{display:flex;gap:8px}
+  button{background:#0f1116;color:var(--ink);border:1px solid #2a2f42;border-radius:10px;padding:8px 10px;cursor:pointer}
+  button:hover{border-color:#39415f}
+  .legend{display:grid;grid-template-columns:1fr;gap:8px;font-size:12px;color:var(--muted)}
+  .legend .item{display:flex;align-items:center;gap:8px}
+  .swatch{width:14px;height:14px;border-radius:4px;border:1px solid #0005}
+  canvas{width:100%;height:100%;display:block;background:linear-gradient(#121420 120px,#0e0f13 120px)}
+  .badge{display:inline-block;font-size:10px;padding:2px 6px;border-radius:999px;border:1px solid #2a2f42;color:#cfd6ee;background:#10131a}
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+  .small{font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="panel">
+    <h1>Ant Colony Controls</h1>
+    <p class="sub">Adjust parameters and watch the colony dig tunnels, form chambers, forage, and store food below the ground line.</p>
+    <div class="controls">
+      <div class="row">
+        <label>Colony size target <span class="badge">ants</span></label>
+        <output id="outSize">200</output>
+      </div>
+      <input id="size" type="range" min="50" max="800" step="10" value="200"/>
+
+      <div class="row">
+        <label>Reproduction rate <span class="badge">births/min</span></label>
+        <output id="outBirth">8</output>
+      </div>
+      <input id="birth" type="range" min="1" max="20" step="1" value="8"/>
+
+      <div class="row">
+        <label>Resource availability <span class="badge">food density</span></label>
+        <output id="outFood">60%</output>
+      </div>
+      <input id="food" type="range" min="0" max="100" step="5" value="60"/>
+
+      <div class="btns">
+        <button id="pause">Pause</button>
+        <button id="reset">Reset</button>
+        <button id="snap">Save PNG</button>
+      </div>
+
+      <div class="legend">
+        <div class="grid">
+          <div class="item"><span class="swatch" style="background:#e5bf4a"></span> Queen chamber</div>
+          <div class="item"><span class="swatch" style="background:#f39ac1"></span> Nursery (brood)</div>
+          <div class="item"><span class="swatch" style="background:#7ddc8b"></span> Food storage</div>
+          <div class="item"><span class="swatch" style="background:#9aa3b7"></span> Tunnels</div>
+        </div>
+        <div class="grid">
+          <div class="item"><span class="swatch" style="background:#86b7ff"></span> Foragers</div>
+          <div class="item"><span class="swatch" style="background:#ffd27d"></span> Nurses</div>
+          <div class="item"><span class="swatch" style="background:#c7cad4"></span> Workers</div>
+          <div class="item small">Ground = flat line; foragers often surface to collect food.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" style="position:relative;">
+    <canvas id="view"></canvas>
+  </section>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('view');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  let W = 1200, H = 720;
+  let groundY = 120; // flat ground line (pixels from top)
+
+  function resize(){
+    const rect = canvas.getBoundingClientRect();
+    W = Math.max(800, rect.width);
+    H = Math.max(500, rect.height);
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize', resize, {passive:true});
+  resize();
+
+  // UI elements
+  const sizeEl = document.getElementById('size');
+  const birthEl = document.getElementById('birth');
+  const foodEl = document.getElementById('food');
+  const outSize = document.getElementById('outSize');
+  const outBirth = document.getElementById('outBirth');
+  const outFood = document.getElementById('outFood');
+  const pauseBtn = document.getElementById('pause');
+  const resetBtn = document.getElementById('reset');
+  const snapBtn = document.getElementById('snap');
+
+  function syncOutputs(){
+    outSize.textContent = sizeEl.value;
+    outBirth.textContent = birthEl.value;
+    outFood.textContent = foodEl.value + '%';
+  }
+  [sizeEl,birthEl,foodEl].forEach(el=>el.addEventListener('input', syncOutputs));
+  syncOutputs();
+
+  // Simulation state
+  const rooms = []; // {id,x,y,r,rType,food,birthBuffer}
+  const tunnels = []; // {a,b}
+  const ants = []; // {x,y,vx,vy,role,target,carryFood,age}
+  const foodNodes = []; // loose food in world for foragers {x,y,amt}
+  let idSeq = 0;
+  let paused = false;
+
+  const COLORS = {
+    tunnel:'#9aa3b7', queen:'#e5bf4a', nursery:'#f39ac1', storage:'#7ddc8b',
+    forager:'#86b7ff', nurse:'#ffd27d', worker:'#c7cad4', food:'#76df9e'
+  };
+
+  function rand(a,b){return a + Math.random()*(b-a)}
+  function choice(arr){return arr[(Math.random()*arr.length)|0]}
+  function clamp(v,a,b){return Math.max(a, Math.min(b, v))}
+
+  function addRoom(x,y,rType){
+    const r = {id:idSeq++, x, y, r:rand(12,18), rType, food:0, birthBuffer:0};
+    rooms.push(r); return r;
+  }
+  function connect(a,b){tunnels.push({a:a.id,b:b.id})}
+  function getRoomById(i){return rooms.find(r=>r.id===i)}
+
+  function seedWorld(){
+    rooms.length = 0; tunnels.length = 0; ants.length = 0; foodNodes.length = 0; idSeq = 0;
+    const cx = W*0.5, cy = groundY + 50;
+    const queen = addRoom(cx, cy, 'queen');
+    const nursery = addRoom(cx+rand(-40,40), cy+rand(40,70), 'nursery');
+    const storage = addRoom(cx+rand(-60,60), cy+rand(70,110), 'storage');
+    connect(queen,nursery); connect(queen,storage);
+    // initial ants
+    for(let i=0;i<120;i++) makeAnt();
+  }
+
+  function makeAnt(role){
+    const r = choice(rooms);
+    const a = {
+      x: r.x + rand(-5,5), y: r.y + rand(-5,5), vx:0, vy:0,
+      role: role || choice(['worker','forager','nurse']),
+      target: r.id, carryFood: 0, age: 0
+    };
+    ants.push(a); return a;
+  }
+
+  function spawnFood(dt){
+    // density influenced by slider; spawn near tunnels and near surface
+    const density = Number(foodEl.value)/100; // 0..1
+    const base = 0.003 + density*0.02; // chance per frame
+    if(Math.random() < base * dt){
+      // spawn either near a tunnel midpoint or at shallow depth (surface forage)
+      if(Math.random()<0.5 && tunnels.length){
+        const t = choice(tunnels);
+        const a = getRoomById(t.a), b = getRoomById(t.b);
+        const x = (a.x+b.x)/2 + rand(-30,30);
+        const y = (a.y+b.y)/2 + rand(-10,10);
+        foodNodes.push({x,y,amt:rand(3,8)});
+      } else {
+        const x = rand(40, W-40);
+        const y = groundY - rand(10,40); // above ground
+        foodNodes.push({x,y,amt:rand(4,10)});
+      }
+    }
+  }
+
+  function maybeGrowColony(dt){
+    // occasionally add new room branching from existing, biased by needs
+    const wantRooms = rooms.length < 36 && Math.random() < 0.0015 * dt;
+    if(!wantRooms) return;
+    const base = choice(rooms);
+    let ang = rand(Math.PI*0.55, Math.PI*1.45); // mostly downward
+    if(base.rType==='storage' && Math.random()<0.3) ang = rand(Math.PI*0.35, Math.PI*1.65);
+    const dist = rand(40, 90);
+    let nx = base.x + Math.cos(ang)*dist;
+    let ny = base.y + Math.sin(ang)*dist;
+    nx = clamp(nx, 40, W-40);
+    ny = clamp(ny, groundY+30, H-30);
+
+    // choose type based on current composition
+    const nNursery = rooms.filter(r=>r.rType==='nursery').length;
+    const nStorage = rooms.filter(r=>r.rType==='storage').length;
+    const type = (nNursery<nStorage? 'nursery' : (Math.random()<0.5?'storage':'nursery'));
+    const r = addRoom(nx, ny, type);
+    connect(base, r);
+  }
+
+  function reproduce(dt){
+    // births per minute controlled by slider; add into nursery rooms then promote to ants
+    const ratePerMin = Number(birthEl.value);
+    const perSec = ratePerMin/60;
+    const target = Number(sizeEl.value);
+    if(ants.length >= target) return;
+    const nurseries = rooms.filter(r=>r.rType==='nursery');
+    if(!nurseries.length) return;
+    const inc = perSec * dt;
+    for(const n of nurseries){
+      n.birthBuffer += inc / nurseries.length;
+      if(n.birthBuffer >= 1){
+        n.birthBuffer -= 1;
+        // hatch a new ant; role biased by food needs
+        const role = Math.random()<0.35? 'forager' : (Math.random()<0.5? 'worker':'nurse');
+        makeAnt(role);
+      }
+    }
+  }
+
+  function roomColor(t){
+    return t==='queen'?COLORS.queen: t==='nursery'?COLORS.nursery: t==='storage'?COLORS.storage:'#bbb';
+  }
+
+  function stepAnt(a, dt){
+    a.age += dt;
+    // simple behavior: choose target room or food
+    if(a.role==='forager'){
+      if(a.carryFood>0){
+        // return to nearest storage
+        const s = nearestRoomOfType(a.x,a.y,'storage');
+        if(s) seek(a, s.x, s.y);
+        if(dist(a.x,a.y,s.x,s.y)< s.r){ s.food += a.carryFood; a.carryFood=0; }
+      } else {
+        // seek nearest food node; if none, wander to surface entry near queen
+        let node = nearestFood(a.x,a.y);
+        if(node){ seek(a, node.x, node.y); if(dist(a.x,a.y,node.x,node.y)<6){
+          const take = Math.min(node.amt, 1.5);
+          node.amt -= take; a.carryFood += take;
+          if(node.amt<=0) foodNodes.splice(foodNodes.indexOf(node),1);
+        }} else {
+          seek(a, a.x, groundY-6); // encourage surface wandering
+        }
+      }
+    } else if(a.role==='nurse'){
+      const n = nearestRoomOfType(a.x,a.y,'nursery');
+      if(n){ seek(a, n.x+rand(-10,10), n.y+rand(-10,10)); }
+    } else { // worker
+      // patrol tunnels between random rooms
+      if(!a._pat || Math.random()<0.005){ a._pat = choice(rooms); }
+      seek(a, a._pat.x, a._pat.y);
+    }
+
+    // integrate
+    const sp = 22; // px per sec base
+    a.x += a.vx * sp * dt;
+    a.y += a.vy * sp * dt;
+
+    // keep underground unless forager targeting surface
+    if(a.role!=='forager') a.y = Math.max(a.y, groundY+5);
+    a.x = clamp(a.x, 8, W-8);
+    a.y = clamp(a.y, 8, H-8);
+  }
+
+  function seek(a, tx, ty){
+    const dx = tx - a.x, dy = ty - a.y; const d = Math.hypot(dx,dy) || 1;
+    const spd = (a.role==='forager'?1.1:1) * (0.9+Math.random()*0.2);
+    a.vx = dx/d * spd; a.vy = dy/d * spd;
+  }
+
+  function dist(x1,y1,x2,y2){return Math.hypot(x1-x2,y1-y2)}
+
+  function nearestRoomOfType(x,y,t){
+    let best=null, bd=1e9; for(const r of rooms){ if(r.rType!==t) continue; const d=dist(x,y,r.x,r.y); if(d<bd){bd=d;best=r;} } return best;
+  }
+  function nearestFood(x,y){
+    let best=null, bd=1e9; for(const f of foodNodes){ const d=dist(x,y,f.x,f.y); if(d<bd){bd=d;best=f;} } return best;
+  }
+
+  // Drawing
+  function drawGround(){
+    ctx.strokeStyle = '#2b2f42'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0.5, groundY+0.5); ctx.lineTo(W+0.5, groundY+0.5); ctx.stroke();
+  }
+  function drawTunnels(){
+    ctx.strokeStyle = COLORS.tunnel; ctx.lineWidth = 6; ctx.lineCap='round'; ctx.globalAlpha = 0.25;
+    for(const t of tunnels){
+      const a = getRoomById(t.a), b = getRoomById(t.b);
+      if(!a||!b) continue;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawRooms(){
+    for(const r of rooms){
+      ctx.fillStyle = roomColor(r.rType);
+      ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, Math.PI*2); ctx.fill();
+      // inner details
+      if(r.rType==='storage'){
+        // draw food amount as dots
+        const dots = Math.min(10, Math.floor(r.food));
+        ctx.fillStyle = COLORS.food;
+        for(let i=0;i<dots;i++){
+          const ang = (i/dots)*Math.PI*2;
+          const rad = r.r*0.55;
+          ctx.beginPath(); ctx.arc(r.x+Math.cos(ang)*rad*rand(0.6,1), r.y+Math.sin(ang)*rad*rand(0.6,1), 2.4, 0, Math.PI*2); ctx.fill();
+        }
+        r.food = Math.max(0, r.food - 0.01); // consumption trickle
+      }
+      if(r.rType==='nursery'){
+        ctx.strokeStyle = '#ffffff22'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(r.x-r.r*0.6, r.y); ctx.lineTo(r.x+r.r*0.6, r.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(r.x, r.y-r.r*0.6); ctx.lineTo(r.x, r.y+r.r*0.6); ctx.stroke();
+      }
+      if(r.rType==='queen'){
+        ctx.strokeStyle = '#00000055'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#00000055'; ctx.beginPath(); ctx.arc(r.x, r.y, 3, 0, Math.PI*2); ctx.fill();
+      }
+    }
+  }
+  function drawFood(){
+    for(const f of foodNodes){
+      ctx.fillStyle = COLORS.food; ctx.globalAlpha = 0.9;
+      ctx.beginPath(); ctx.arc(f.x, f.y, 3.2, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawAnts(){
+    for(const a of ants){
+      const c = a.role==='forager'?COLORS.forager : a.role==='nurse'?COLORS.nurse : COLORS.worker;
+      ctx.fillStyle = c;
+      // small angled capsule/triangle
+      const ang = Math.atan2(a.vy, a.vx);
+      const sz = 2.8 + (a.carryFood>0?0.8:0);
+      ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-sz, -sz*0.6); ctx.lineTo(sz, 0); ctx.lineTo(-sz, sz*0.6); ctx.closePath();
+      ctx.fill();
+      if(a.carryFood>0){ ctx.fillStyle = COLORS.food; ctx.beginPath(); ctx.arc(0,0,1.6,0,Math.PI*2); ctx.fill(); }
+      ctx.restore();
+    }
+  }
+
+  // Loop
+  let last = performance.now();
+  function tick(now){
+    if(paused){ requestAnimationFrame(tick); return; }
+    const dt = Math.min(0.05, (now-last)/1000); // seconds
+    last = now;
+
+    // updates
+    spawnFood(dt*60);        // scaled to feel active
+    maybeGrowColony(dt*60);  // closet to per-minute chances
+    reproduce(dt*60);
+
+    for(const a of ants){ stepAnt(a, dt); }
+
+    // rendering
+    ctx.clearRect(0,0,W,H);
+    drawGround();
+    drawTunnels();
+    drawRooms();
+    drawFood();
+    drawAnts();
+
+    requestAnimationFrame(tick);
+  }
+
+  // Controls
+  pauseBtn.addEventListener('click', ()=>{ paused=!paused; pauseBtn.textContent = paused? 'Resume':'Pause'; });
+  resetBtn.addEventListener('click', ()=>{ seedWorld(); });
+  snapBtn.addEventListener('click', ()=>{
+    // export current canvas view
+    const tmp = document.createElement('a');
+    tmp.download = 'ant_colony.png';
+    tmp.href = canvas.toDataURL('image/png');
+    tmp.click();
+  });
+
+  // Start
+  seedWorld();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
